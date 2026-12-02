@@ -5,15 +5,12 @@ import torch.nn.functional as F
 
 
 
-# Phase 1 : Le noise schedule 
-
-
 class DiffusionSchedule:
     """
-    Diffusion class
+    Diffusion Schedule
     """
 
-    def __init__(self, schedule: str, T, betas):
+    def __init__(self, schedule: str, T: int):
         if schedule == "linear":
             betas = self.linear_schedule(T)
         elif schedule == "cosine":
@@ -30,91 +27,113 @@ class DiffusionSchedule:
         """
         Linear computation of beta_t (DDPM original)
         """
+
         return torch.linspace(beta_start, beta_end, T)
 
-    def cosine_schedule():
+    def cosine_schedule(T, s: float = 0.008) -> torch.Tensor:
         """
-        Cosine computation of beta_t ()
+        Cosine computation of beta_t (Nichols & al. 2021)
         """
-        pass
+
+        t = torch.linspace(0, T, T + 1)
+        f = torch.cos(((t / T) + s) / (1 + s) * math.pi / 2) ** 2
+        alpha_bar = f / f[0]
+        betas = 1 - (alpha_bar[1:] / alpha_bar[:-1])
+
+        return betas.clamp(1e-8, 0.999)
+
+    def to(self, device: str): 
+        """
+        Move tensor on GPU
+        """
+
+        self.betas = self.betas.to(device)
+        self.alphas = self.alphas.to(device)
+        self.alpha_bar = self.alpha_bar.to(device)
+        self.sqrt_alpha_bar = self.sqrt_alpha_bar.to(device)
+        self.sqrt_one_minus_alpha_bar = self.sqrt_one_minus_alpha_bar.to(device)
+
+        return self
 
 
-
-
-
-# Phase 2 : Les fonctions de bruitage
-
-class NoiseProcess:
+class Diffusion:
+    """
+    Diffusion Modele
     """
 
-    """
-
-    def __init__(self, schedule, noise_params, noise_type="gaussian"):
-        """
-        Initialization of the parameters
-        """
+    def __init__(self, schedule: DiffusionSchedule, model: nn.Module, noise_type: str = "gaussian"):
         self.schedule = schedule
-        self.noise_type = noise_type
-        self.noise_params = noise_params 
+        self.model = model
+        if noise_type in ["gaussian", "poisson"]:
+            self.noise_type = noise_type
+        else:
+            raise ValueError(f"Unkwown noise type : {self.noise_type}")
 
-    def sample_noise(self, x0):
+    def sample_noise(self, x_0: torch.Tensor):
         """
-        Get a sample from a noise distribution
+        Get the pur noise image, use to generate x_T or in the noisy forward process
         """
         if self.noise_type == "gaussian":
-            return torch.randn_like(x0)
+            return torch.randn_like(x_0)
         elif self.noise_type == "poisson":
-            #TODO
+            # TODO
             pass
-        else:
-            raise ValueError(f"Unknown noise : '{noise_type}'")
             
-
-
-    def forward_process_sample(self, x0: torch.Tensor, t: torch.Tensor, noise: torch.Tensor):
+    def q_process(self, x_0: torch.Tensor, t: torch.Tensor, noise: torch.Tensor):
         """
-        Computing the forward porcess on diffusion :
+        Forward noisy porcess, noising the image x_0
         
-        x_t = sqrt(alpha_bar_t) · x0 + sqrt(1 - alpha_bar_t) * epsilon   
+        Formula : x_t = sqrt(alpha_bar_t) · x_0 + sqrt(1 - alpha_bar_t) * epsilon   
+        from DDPM article
         """
         
         epsilon = noise
         sab = self.schedule.sqrt_alpha_bar[t].view(-1, 1, 1, 1)
         somab = self.schedule.sqrt_one_minus_alpha_bar[t].view(-1, 1, 1, 1)
 
-        return sab * x0 + somab * epsilon, noise
+        return sab * x_0 + somab * epsilon
 
-
-    def loss(self, model, x0: torch.Tensor):
+    def loss(self, x_0: torch.Tensor, t: int):
         """
-        Compute the loss of the model
+        Compute the loss between the noise prediction model and the real noise added
         """
-        t = torch.randint(0, self.schedule.T, (x0.shape[0],), device=x0.device)
-        noise = self.sample_noise(x0)
-        x_t = self.forward_process(x0, t, noise)
-        pred = model(x_t, t)
+        noise = self.sample_noise(x_0)
+        x_t = self.q_process(x_0, t, noise)
+        pred = self.model(x_t, t)
         return F.mse_loss(pred, noise)
 
-
-    def sample_xT(self, shape, device):
+    @torch.no_grad()
+    def p_process(self, shape, device):
         """
-        Starting point of sampling for backward process (depends on the noise)
+        Backward noisy processus, denoising the image x_t (INFERENCE)
+
+        Formula : ...
+        from DDPM article
         """
-        if self.noise_type == "gaussian":
-            return torch.randn(shape, device=device)
-        elif self.noise_type == "poisson":
-            #TODO
-            pass
+        x = torch.randn(shape, device=device)
 
+        for t in reversed(range(self.schedule.T)):
 
-# Phase 3 : Le dataset et la gestion des données
+            # Shape transformaton because each image of the batch need a t for prediction
+            t_batch = torch.full((shape[0],), t, device=device, dtype=torch.long) 
+            pred_noise = self.model(x, t_batch)
 
+            # Adding random noise to avoid determinisme
+            if t > 0:
+                z = torch.randn_like(x)
+            else:
+                z = torch.zeros_like(x)
 
-x_sample = torch.tensor(np.stack([ct_img, ls_img], axis=0), dtype=torch.float32)
-x_sample = x_sample.unsqueeze(0)     # (2, H, W) → (1, 2, H, W)
+            alpha = self.schedule.alphas[t]
+            alpha_bar = self.schedule.alpha_bar[t]
+            beta = self.schedule.betas[t]
 
+            x = (1 / torch.sqrt(alpha)) * (
+                x - (beta / torch.sqrt(1 - alpha_bar)) * pred_noise
+            ) + torch.sqrt(beta) * z
 
-# Phase 4 : Le réseau epsilon_theta
+        return x
+
 
 
 # Modèle pris d'un cours sur medium.com
