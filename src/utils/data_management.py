@@ -57,7 +57,7 @@ class CustomDataset(Dataset):
     def __getitem__(self, idx):
         ls_img = np.array(self.X[idx, 0], dtype=np.float32)
         ct_img = np.array(self.X[idx, 1], dtype=np.float32)
-        raw_y = self.y[idx, 0]
+        raw_y = self.y[idx,0]
         target_img = np.array(raw_y, dtype=np.float32)
 
         # mise en forme demandé par Unet (2, H, W)
