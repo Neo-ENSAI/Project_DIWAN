@@ -11,11 +11,12 @@ import s3fs
 import SimpleITK as sitk
 
 
-def loading_data(path):
-    base_dir = Path(path)
+def loading_data(path, *, sample_paths=None):
+    if sample_paths is None:
+        sample_paths = sorted(Path(path).glob('sample_*'))
     df = pd.DataFrame(columns=["sample", "LS", "HS", "CT"])
 
-    for sample_path in sorted(base_dir.glob('sample_*')):
+    for sample_path in sample_paths:
         print(f"--- Traitement de : {sample_path.name} ---")
         high_edep_file = sample_path / 'high_edep.mhd'
         low_edep_file = sample_path / 'low_edep.mhd'
